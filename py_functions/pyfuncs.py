@@ -285,7 +285,15 @@ def find_closest_time(times, yearstr, monthstr, daystr, cyclestr, return_isel=Fa
         else:
             closest_time = times[closest_index]
     else:
-        target_time = np.datetime64(f"{yearstr}-{monthstr}-{daystr}T{cyclestr[:2]}:00")
+        # Thanks Lucas Prates!
+        # Handle calculating the closest time if the time is cftime or numpy datetime
+        test_time = times.values[0]
+        if isinstance(test_time, cftime.datetime):
+            # Times decoded as cftime objects (e.g., CESM noleap); build target in the same calendar
+            target_time = cftime.datetime(int(yearstr), int(monthstr), int(daystr), int(cyclestr[:2]), calendar=test_time.calendar)
+        else:
+            # Times decoded as numpy datetime64
+            target_time = np.datetime64(f"{yearstr}-{monthstr}-{daystr}T{cyclestr[:2]}:00")
         closest_time = min(times.values, key=lambda x: abs(x - target_time))
 
     return closest_time
