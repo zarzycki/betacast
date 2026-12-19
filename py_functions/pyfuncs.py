@@ -251,6 +251,8 @@ def split_by_lengths(s, lengths):
     """
     Splits a string `s` into parts defined by `lengths`.
     """
+    # note, if s comes from an integer (e.g., str(YYYYMMDDHH)), leading zeros are lost; zero pad first
+    # e.g., split_by_lengths(str(YYYYMMDDHH).zfill(10), dtime_map)
     parts = []
     index = 0
     for length in lengths:

@@ -737,7 +737,7 @@ def load_cam_data(grb_file_name, YYYYMMDDHH, mod_in_topo, mod_remap_file, dycore
         99500, 100000, 100500, 101000, 102000, 103000
     ], dtype=np.float32)
 
-    yearstr, monthstr, daystr, cyclestr = pyfuncs.split_by_lengths(str(YYYYMMDDHH), dtime_map)
+    yearstr, monthstr, daystr, cyclestr = pyfuncs.split_by_lengths(str(YYYYMMDDHH).zfill(10), dtime_map)
 
     cam_time = grb_file["time"]
 

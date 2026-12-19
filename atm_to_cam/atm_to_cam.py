@@ -173,7 +173,7 @@ def main():
     logging.info(f"Output type set to: {write_type}, nc_dtype: {nc_dtype}")
 
     # ===== Getting date from YYYYMMDDHH
-    yearstr, monthstr, daystr, cyclestr = pyfuncs.split_by_lengths(str(YYYYMMDDHH), dtime_map)
+    yearstr, monthstr, daystr, cyclestr = pyfuncs.split_by_lengths(str(YYYYMMDDHH).zfill(10), dtime_map)
 
     logging.info(f"Regridding analysis from: {yearstr} {monthstr} {daystr} {cyclestr}Z")
 
