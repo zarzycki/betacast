@@ -489,6 +489,10 @@ run_CIME () {
 
 ### This is the v2 version of this that figures out what the status is by reading
 ### the last valid entry in CaseStatus
+### Jobs killed by the scheduler (walltime, qdel, node failure) never write a final
+### status to CaseStatus, so there is also a heartbeat on the run dir: if no file in
+### it changes for heartbeat_sec after the model starts, the run is called failed and
+### the job is cancelled
 run_CIME2 () {
   # 1: path_to_run_dir
   # 2: CIMEsubstring
@@ -506,6 +510,11 @@ run_CIME2 () {
   local exit_on_error="$4"
   local case_status_str=""
   local case_status=1
+  local heartbeat_sec=900  # Longest allowed silence in run_dir once the model starts
+  local model_start=""
+  local model_age=0
+  local recent_files=""
+  local is_silent=false
 
   echo "RUN_CIME2: SUBMITTING FORECAST RUN"
   # Callers disable set -e around this function, so check explicitly. A submit
@@ -516,6 +525,22 @@ run_CIME2 () {
     echo "RUN_CIME2: case.submit failed with status $submit_status; exiting betacast"
     exit 1
   fi
+
+  # Sleep to make sure things are written.
+  sleep 5
+
+  # Get the job ID from CIME
+  # e.g., "case.submit success case.run:8623320.desched1, case.st_archive:8623321.desched1"
+  local submit_line=$(grep -a "case.submit success" CaseStatus | tail -1)
+  local jobid=$(echo "$submit_line" | grep -o "case\.run:[^ ,]*" | cut -d: -f2)
+  # No job ID (e.g., no batch system). Note, no heartbeat, only "CaseStatus" way of checking.
+  if [ -z "$jobid" ]; then
+    echo "RUN_CIME2: WARNING: couldn't find job ID in CaseStatus, heartbeat disabled"
+  fi
+
+  # Get the scheduler's cancel command from the case's env_batch.xml
+  local cancel_cmd=$(sed -n 's:.*<batch_cancel>\(.*\)</batch_cancel>.*:\1:p' env_batch.xml | tail -1)
+  echo "RUN_CIME2: jobid: $jobid -- cancel command: $cancel_cmd"
 
   # Reset NUKE file if it exists
   if [ -f "$run_dir/NUKE" ]; then rm -v "$run_dir/NUKE"; sleep 5; fi
@@ -540,8 +565,40 @@ run_CIME2 () {
       case_status=1
     fi
 
+    # Heartbeat: check to see if model is running, if yes start "clock"
+    if [ -z "$model_start" ] && [ -n "$jobid" ] && grep -aq "model execution starting $jobid" CaseStatus; then
+      model_start=$(date +%s)
+    fi
+
+    # Has the model run longer than heartbeat_sec with no file in run_dir changing?
+    # reset silent boolean
+    is_silent=false
+    # If running and model_start exists (now is running)
+    if [ $case_status -eq 1 ] && [ -n "$model_start" ]; then
+      model_age=$(( $(date +%s) - model_start ))
+      # Find all files that have changed in the run dir in the last N seconds
+      recent_files=$(find "$run_dir" -maxdepth 1 -type f -newermt "-${heartbeat_sec} seconds")
+      # If there are no recent files AND model age is long enough there should be files, could be hung...
+      if [ $model_age -gt $heartbeat_sec ] && [ -z "$recent_files" ]; then
+        is_silent=true
+      fi
+    fi
+
+    # If silent, the job hit walltime, hung, or died without CIME writing a final status.
+    # Cancel it so a retry can't overlap it (if it's already dead, oh well, no harm no foul)
+    if [ "$is_silent" = true ]; then
+      echo "RUN_CIME2: no writes to $run_dir in ${heartbeat_sec}s, check the job output in the case dir for why"
+      if [ -n "$cancel_cmd" ]; then
+        echo "RUN_CIME2: cancelling job $jobid"
+        $cancel_cmd "$jobid"
+      else
+        echo "RUN_CIME2: WARNING: no batch_cancel in env_batch.xml, job $jobid NOT cancelled, cancel it by hand"
+      fi
+      case_status=99
+    fi
+
     sleep 10
-    echo "RUN_CIME2: Sleeping... status=$case_status -- $(date '+%Y%m%d %H:%M:%S')"
+    echo "RUN_CIME2: Sleeping... status=$case_status model_start=$model_start -- $(date '+%Y%m%d %H:%M:%S')"
   done
 
   if [ $case_status -eq 0 ]; then
