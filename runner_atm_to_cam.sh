@@ -456,13 +456,22 @@ if [ "${modelSystem}" -eq 1 ]; then
   # CH4LNZ assumes 1.8 ppm in free trop converted to MMR
   # N2OLNZ assumes 300 ppbv in free trop converted to MMR using EAM N2OLNZ adv_mass
   # NOYLNZ was "derived" from an existing input file with different values below and above 50mb
-  # Note, other vars use Q*0 to create var shape/dims
+  # E90 (surface-emitted tracer that EAMv3 uses to find tropopause) derived from climo 
+  #   ptrop = 175 + 75*tanh((abs(lat)-38deg)/9)   <--- trop in mb
+  #   E90   = 1.82e-7 * x/(x+0.375) + 5.0e-8*(lev/1000)^6,  where x = (lev/ptrop)^3
+  # 1.82e-7: 110 ppb in kg/kg = 110e-9*48/28.97 (48=mass, same as O3)
+  # 0.375:   = 110/80 - 1 -->  makes E90 = 80 ppb at lev = ptrop
+  # ^3:      how quickly E90 drops to ~0 above ptrop
+  # 5.0e-8:  extra 30 ppb at the surface from "emissions"
   ncap2 -O \
     -s 'H2OLNZ=Q' \
     -s 'CH4LNZ=(Q*0)+1e-6' \
     -s 'N2OLNZ=(Q*0)+2.9e-7' \
     -s 'NOYLNZ=(Q*0)+6.0e-11' \
     -s 'where(lev<50) NOYLNZ=5.0e-09' \
+    -s '*ptrop=(Q*0)+175.0+75.0*tanh((abs(lat)-38.0)/9.0)' \
+    -s '*ptrat=(Q*0)+(lev/ptrop)^3' \
+    -s 'E90=(Q*0)+1.82e-7*ptrat/(ptrat+0.375)+5.0e-8*(lev/1000.0)^6' \
     "${sePreFilterIC}" "${sePreFilterIC}_LINOZ.nc"
   mv -v "${sePreFilterIC}_LINOZ.nc" "${sePreFilterIC}"
   echo "... done adding chemistry variables to E3SMv3"
