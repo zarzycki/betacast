@@ -531,8 +531,9 @@ run_CIME2 () {
 
   # Get the job ID from CIME
   # e.g., "case.submit success case.run:8623320.desched1, case.st_archive:8623321.desched1"
+  # Newer E3SM CIME drops the prefix: "case.submit success 63918028"
   local submit_line=$(grep -a "case.submit success" CaseStatus | tail -1)
-  local jobid=$(echo "$submit_line" | grep -o "case\.run:[^ ,]*" | cut -d: -f2)
+  local jobid=$(echo "$submit_line" | sed -n 's/.*case\.submit success *\(case\.run:\)\{0,1\}\([^ ,]*\).*/\2/p')
   # No job ID (e.g., no batch system). Note, no heartbeat, only "CaseStatus" way of checking.
   if [ -z "$jobid" ]; then
     echo "RUN_CIME2: WARNING: couldn't find job ID in CaseStatus, heartbeat disabled"
