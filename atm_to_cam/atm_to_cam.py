@@ -911,7 +911,6 @@ def main():
     time, time_atts = pyfuncs.create_cf_time(int(yearstr), int(monthstr), int(daystr), int(cyclestr), base_time=cf_base_time)
     for attr, value in time_atts.items():
         setattr(time_nc, attr, value)
-    time_nc[:] = time
 
     nc_file.createDimension('lev', numlevels)
     nc_file.createDimension('ilev', numlevels + 1)
@@ -923,15 +922,11 @@ def main():
         nc_file.createDimension('ncol', nncol[0])
         lat_nc = nc_file.createVariable('lat', 'f8', ('ncol',), fill_value=COORD_FILL_VALUE, **compression_opts)
         lon_nc = nc_file.createVariable('lon', 'f8', ('ncol',), fill_value=COORD_FILL_VALUE, **compression_opts)
-        lat_nc[:] = data_vint['lat']
-        lon_nc[:] = data_vint['lon']
     elif dycore == "fv":
         nc_file.createDimension('lat', nfvlat)
         nc_file.createDimension('lon', nfvlon)
         lat_nc = nc_file.createVariable('lat', 'f8', ('lat',), fill_value=COORD_FILL_VALUE, **compression_opts)
         lon_nc = nc_file.createVariable('lon', 'f8', ('lon',), fill_value=COORD_FILL_VALUE, **compression_opts)
-        lat_nc[:] = data_vint['lat']
-        lon_nc[:] = data_vint['lon']
 
     logging.info(f"... done creating dimensions")
     logging.info(f"Creating variables...")
@@ -1017,8 +1012,86 @@ def main():
     if add_pmid:
         pmid_nc = nc_file.createVariable('PMID', nc_dtype, ('time', 'lev', 'ncol') if dycore == "se" or dycore == "mpas" else ('time', 'lev', 'lat', 'lon'), fill_value=NC_FLOAT_FILL, **compression_opts)
 
+    # If the model has a hybrid coordinate, do that here
+    if dycore == "se" or dycore == "scream" or dycore == "fv":
+
+        # lev coordinate is special
+        if dycore == "scream":
+            # keep raw lev coordinate for any index-based consumers
+            lev_nc = nc_file.createVariable('lev', 'f8', ('lev',), fill_value=NC_FLOAT_FILL, **compression_opts)
+            # SCREAMI mid-level coordinate
+            pref_mid_nc = nc_file.createVariable('pref_mid', 'f8', ('lev',), fill_value=NC_FLOAT_FILL, **compression_opts)
+            pref_mid_nc.long_name = 'mid-level hybrid coordinate parameter'
+            pref_mid_nc.units     = 'Pa'
+        else:
+            lev_nc = nc_file.createVariable('lev', 'f8', ('lev',), fill_value=NC_FLOAT_FILL, **compression_opts)
+
+        hyam_nc = nc_file.createVariable('hyam', 'f8', ('lev',), fill_value=NC_FLOAT_FILL, **compression_opts)
+        hybm_nc = nc_file.createVariable('hybm', 'f8', ('lev',), fill_value=NC_FLOAT_FILL, **compression_opts)
+        hyai_nc = nc_file.createVariable('hyai', 'f8', ('ilev',), fill_value=NC_FLOAT_FILL, **compression_opts)
+        hybi_nc = nc_file.createVariable('hybi', 'f8', ('ilev',), fill_value=NC_FLOAT_FILL, **compression_opts)
+        ilev_nc = nc_file.createVariable('ilev', 'f8', ('ilev',), fill_value=NC_FLOAT_FILL, **compression_opts)
+
+    # If FV, add staggered information
+    if dycore == "fv":
+        nc_file.createDimension('slat', nfvlat - 1)
+        nc_file.createDimension('slon', nfvlon)
+
+        slat_nc = nc_file.createVariable('slat', 'f8', ('slat',), fill_value=COORD_FILL_VALUE, **compression_opts)
+        slon_nc = nc_file.createVariable('slon', 'f8', ('slon',), fill_value=COORD_FILL_VALUE, **compression_opts)
+        us_nc = nc_file.createVariable('US', nc_dtype, ('time', 'lev', 'slat', 'lon'), fill_value=NC_FLOAT_FILL, **compression_opts)
+        vs_nc = nc_file.createVariable('VS', nc_dtype, ('time', 'lev', 'lat', 'slon'), fill_value=NC_FLOAT_FILL, **compression_opts)
+
     logging.info(f"... done creating variables")
+    logging.info(f"Writing attributes...")
+
+    # Add reference pressure (P0)
+    p0_nc = nc_file.createVariable('P0', 'f8', (), fill_value=NC_FLOAT_FILL, **compression_opts)
+    p0_nc.setncattr('long_name', 'reference pressure')
+    p0_nc.setncattr('units', 'Pa')
+
+    # Add global attributes
+    nc_file.title = "Betacast-generated ncdata file"
+    nc_file.source_file = data_filename
+    nc_file.wgt_file = wgt_filename
+    nc_file.init_date = YYYYMMDDHH
+    nc_file.creation_date = str(np.datetime64('now'))
+    nc_file.dycore = dycore
+    nc_file.datasource = datasource
+    nc_file.case_t0 = time_atts["base_timestring"] # This is used by EAMxx, don't see harm in using elsewhere
+
+    # Provenance: record the command + code version that generated this file
+    for attr_name, attr_value in pyfuncs.get_provenance_atts(betacast_path=BETACAST).items():
+        nc_file.setncattr(attr_name, attr_value)
+
+    logging.info(f"... done writing attributes")
+
+    # ---------->
+    # NOTE: everything above only *defines* the file. For nc3, adding vars/atts once there is data
+    # in the file makes the library shift all of that data = very slow.
+    # So if you add something new... define first, then write!
     logging.info(f"Writing data to fields...")
+
+    # Coordinates
+    time_nc[:] = time
+    lat_nc[:] = data_vint['lat']
+    lon_nc[:] = data_vint['lon']
+    p0_nc[:] = p0
+    if dycore == "se" or dycore == "scream" or dycore == "fv":
+        # Let's not allow nans here, so no filling
+        lev_nc[:] = vert_template['lev']
+        if dycore == "scream":
+            pref_mid_nc[:] = vert_template['lev']
+        hyam_nc[:] = vert_template['hya']
+        hybm_nc[:] = vert_template['hyb']
+        hyai_nc[:] = vert_template['hyai']
+        hybi_nc[:] = vert_template['hybi']
+        ilev_nc[:] = vert_template['ilev']
+    if dycore == "fv":
+        slat_nc[:] = data_vint['fvslat']
+        slon_nc[:] = data_vint['fvslon']
+        us_nc[0, :, :, :] = replace_nans_with_fill(data_vint['us'],fill_value=NC_FLOAT_FILL)
+        vs_nc[0, :, :, :] = replace_nans_with_fill(data_vint['vs'],fill_value=NC_FLOAT_FILL)
 
     # Place data_vint data into var fields
     if dycore == "fv":
@@ -1083,75 +1156,6 @@ def main():
             pmid_nc[0, :, :] = replace_nans_with_fill(data_vint['pmid'][::-1, :],fill_value=NC_FLOAT_FILL)
 
     logging.info(f"... done writing variables to fields")
-
-    # If the model has a hybrid coordinate, do that here
-    if dycore == "se" or dycore == "scream" or dycore == "fv":
-
-        # lev coordinate is special
-        if dycore == "scream":
-            # keep raw lev coordinate for any index-based consumers
-            lev_nc = nc_file.createVariable('lev', 'f8', ('lev',), fill_value=NC_FLOAT_FILL, **compression_opts)
-            lev_nc[:] = vert_template['lev']
-            # SCREAMI mid-level coordinate
-            pref_mid_nc = nc_file.createVariable('pref_mid', 'f8', ('lev',), fill_value=NC_FLOAT_FILL, **compression_opts)
-            pref_mid_nc.long_name = 'mid-level hybrid coordinate parameter'
-            pref_mid_nc.units     = 'Pa'
-            pref_mid_nc[:]        = vert_template['lev']
-        else:
-            lev_nc = nc_file.createVariable('lev', 'f8', ('lev',), fill_value=NC_FLOAT_FILL, **compression_opts)
-            lev_nc[:] = vert_template['lev']
-
-        hyam_nc = nc_file.createVariable('hyam', 'f8', ('lev',), fill_value=NC_FLOAT_FILL, **compression_opts)
-        hybm_nc = nc_file.createVariable('hybm', 'f8', ('lev',), fill_value=NC_FLOAT_FILL, **compression_opts)
-        hyai_nc = nc_file.createVariable('hyai', 'f8', ('ilev',), fill_value=NC_FLOAT_FILL, **compression_opts)
-        hybi_nc = nc_file.createVariable('hybi', 'f8', ('ilev',), fill_value=NC_FLOAT_FILL, **compression_opts)
-        ilev_nc = nc_file.createVariable('ilev', 'f8', ('ilev',), fill_value=NC_FLOAT_FILL, **compression_opts)
-
-        # Let's not allow nans here, so no filling
-        hyam_nc[:] = vert_template['hya']
-        hybm_nc[:] = vert_template['hyb']
-        hyai_nc[:] = vert_template['hyai']
-        hybi_nc[:] = vert_template['hybi']
-        ilev_nc[:] = vert_template['ilev']
-
-    # If FV, add staggered information
-    if dycore == "fv":
-        nc_file.createDimension('slat', nfvlat - 1)
-        nc_file.createDimension('slon', nfvlon)
-
-        slat_nc = nc_file.createVariable('slat', 'f8', ('slat',), fill_value=COORD_FILL_VALUE, **compression_opts)
-        slon_nc = nc_file.createVariable('slon', 'f8', ('slon',), fill_value=COORD_FILL_VALUE, **compression_opts)
-        us_nc = nc_file.createVariable('US', nc_dtype, ('time', 'lev', 'slat', 'lon'), fill_value=NC_FLOAT_FILL, **compression_opts)
-        vs_nc = nc_file.createVariable('VS', nc_dtype, ('time', 'lev', 'lat', 'slon'), fill_value=NC_FLOAT_FILL, **compression_opts)
-
-        slat_nc[:] = data_vint['fvslat']
-        slon_nc[:] = data_vint['fvslon']
-        us_nc[0, :, :, :] = replace_nans_with_fill(data_vint['us'],fill_value=NC_FLOAT_FILL)
-        vs_nc[0, :, :, :] = replace_nans_with_fill(data_vint['vs'],fill_value=NC_FLOAT_FILL)
-
-    logging.info(f"Writing attributes...")
-
-    # Add reference pressure (P0)
-    p0_nc = nc_file.createVariable('P0', 'f8', (), fill_value=NC_FLOAT_FILL, **compression_opts)
-    p0_nc.setncattr('long_name', 'reference pressure')
-    p0_nc.setncattr('units', 'Pa')
-    p0_nc[:] = p0
-
-    # Add global attributes
-    nc_file.title = "Betacast-generated ncdata file"
-    nc_file.source_file = data_filename
-    nc_file.wgt_file = wgt_filename
-    nc_file.init_date = YYYYMMDDHH
-    nc_file.creation_date = str(np.datetime64('now'))
-    nc_file.dycore = dycore
-    nc_file.datasource = datasource
-    nc_file.case_t0 = time_atts["base_timestring"] # This is used by EAMxx, don't see harm in using elsewhere
-
-    # Provenance: record the command + code version that generated this file
-    for attr_name, attr_value in pyfuncs.get_provenance_atts(betacast_path=BETACAST).items():
-        nc_file.setncattr(attr_name, attr_value)
-
-    logging.info(f"... done writing attributes")
 
     logging.info(f"Done writing output file: {se_inic}")
     nc_file.close()     # Close the file
