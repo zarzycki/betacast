@@ -312,6 +312,7 @@ def _p2hyo_core(p_levels, data_col, hybrid_p_col, pimin, pimax, kflag):
     nlevi = p_levels.size
     nlevo = hybrid_p_col.size
     result = np.full(nlevo, np.nan)
+    logp = np.log(p_levels)
 
     for ko in range(nlevo):
         po_log = np.log(hybrid_p_col[ko])
@@ -336,9 +337,9 @@ def _p2hyo_core(p_levels, data_col, hybrid_p_col, pimin, pimax, kflag):
 
         else:
             for ki in range(nlevi - 1):
-                if np.log(p_levels[ki]) <= po_log < np.log(p_levels[ki + 1]):
-                    dxdp = (data_col[ki + 1] - data_col[ki]) / (np.log(p_levels[ki + 1]) - np.log(p_levels[ki]))
-                    result[ko] = data_col[ki] + (po_log - np.log(p_levels[ki])) * dxdp
+                if logp[ki] <= po_log < logp[ki + 1]:
+                    dxdp = (data_col[ki + 1] - data_col[ki]) / (logp[ki + 1] - logp[ki])
+                    result[ko] = data_col[ki] + (po_log - logp[ki]) * dxdp
                     break
 
     return result
