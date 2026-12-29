@@ -628,6 +628,23 @@ def main():
 
             # Clip relevant variables
             data_vint['q'] = pyfuncs.clip_and_count(data_vint['q'], min_thresh=QMINTHRESH, max_thresh=QMAXTHRESH, var_name="Q")
+            if add_cloud_vars:
+                data_vint['cldliq'] = pyfuncs.clip_and_count(data_vint['cldliq'], min_thresh=CLDMINTHRESH, var_name="CLDLIQ")
+                data_vint['cldice'] = pyfuncs.clip_and_count(data_vint['cldice'], min_thresh=CLDMINTHRESH, var_name="CLDICE")
+            if add_chemistry:
+                data_vint['o3'] = pyfuncs.clip_and_count(data_vint['o3'], min_thresh=O3MINTHRESH, max_thresh=O3MAXTHRESH, var_name="O3")
+            # CAM4/CAM5 physics also start from ICCWAT and LCWAT, which are on the CAM (physics) grid (moist, top to bottom)
+            # As long as we are MPAS only (phys = dyn) we can just cheat and add these. This is a hack!
+            if add_cloud_vars:
+                data_vint['iccwat'] = data_vint['cldice'][::-1, :]
+                data_vint['lcwat'] = (data_vint['cldliq'] + data_vint['cldice'])[::-1, :]
+
+            # MPAS (dycore) tracers are per kg of *dry* air, so convert from specific humidity
+            if add_cloud_vars:
+                data_vint['cldliq'] = data_vint['cldliq'] / (1.0 - data_vint['q'])
+                data_vint['cldice'] = data_vint['cldice'] / (1.0 - data_vint['q'])
+            # Make sure q is adjusted last
+            data_vint['q'] = data_vint['q'] / (1.0 - data_vint['q'])
 
             # If not MPAS as CAM, we can just end here.
             logging.info(f"Writing MPAS file: {se_inic}...")
@@ -643,8 +660,12 @@ def main():
             with nc.Dataset(mpasfile, mode='r') as src_file, nc.Dataset(se_inic, mode='w', format='NETCDF4') as new_file:
 
                 # Define a list of variables to modify later
-                # These are "Betacast-derived" MPAS fields
+                # IOW skip_vars are "Betacast-derived" MPAS fields, add here if we edit them
                 skip_vars = ['u', 'qv', 'rho', 'theta', 'w', 'rho_base', 'theta_base']
+                if add_cloud_vars:
+                    skip_vars += ['CLDLIQ', 'CLDICE', 'ICCWAT', 'LCWAT']
+                if add_chemistry:
+                    skip_vars += ['O3']
 
                 # Copy global file attributes from src -> target
                 for attr_name in src_file.ncattrs():
@@ -670,6 +691,13 @@ def main():
                     dim_size = len(dim)
                     logging.debug(f"... creating dim {dim_name}")
                     new_file.createDimension(dim_name, dim_size)
+
+                # ICCWAT/LCWAT hack needs unstruct CAM dimension names (ncol and lev)
+                if add_cloud_vars:
+                    if 'ncol' not in new_file.dimensions:
+                        new_file.createDimension('ncol', dims['nCells'])
+                    if 'lev' not in new_file.dimensions:
+                        new_file.createDimension('lev', dims['nVertLevels'])
 
                 # Create and copy variables
                 total_mpas_vars = len(src_file.variables)
@@ -754,6 +782,43 @@ def main():
                         'long_name': 'Base state potential temperature'
                     }
                 }
+                # CAM-MPAS looks for the CAM names here (not qc and qi)
+                # Match float/double of qv in the template (otherwise double (f8))
+                tracer_type = src_file.variables['qv'].dtype if 'qv' in src_file.variables else 'f8'
+                # Append aux vars to additional_vars
+                if add_cloud_vars:
+                    additional_vars['CLDLIQ'] = {
+                        'type': tracer_type,
+                        'dimensions': ('Time', 'nCells', 'nVertLevels'),
+                        'units': 'kg kg^{-1}',
+                        'long_name': 'Cloud liquid water mixing ratio'
+                    }
+                    additional_vars['CLDICE'] = {
+                        'type': tracer_type,
+                        'dimensions': ('Time', 'nCells', 'nVertLevels'),
+                        'units': 'kg kg^{-1}',
+                        'long_name': 'Cloud ice mixing ratio'
+                    }
+                    # Hacked ICCWAT/LCWAT needs flipped ordering, CAM dims
+                    additional_vars['ICCWAT'] = {
+                        'type': tracer_type,
+                        'dimensions': ('Time', 'lev', 'ncol'),
+                        'units': 'kg kg^{-1}',
+                        'long_name': 'Cloud ice for CAM macrophysics (moist, top to bottom)'
+                    }
+                    additional_vars['LCWAT'] = {
+                        'type': tracer_type,
+                        'dimensions': ('Time', 'lev', 'ncol'),
+                        'units': 'kg kg^{-1}',
+                        'long_name': 'Cloud liquid plus ice for CAM macrophysics (moist, top to bottom)'
+                    }
+                if add_chemistry:
+                    additional_vars['O3'] = {
+                        'type': tracer_type,
+                        'dimensions': ('Time', 'nCells', 'nVertLevels'),
+                        'units': 'kg kg^{-1}',
+                        'long_name': 'Ozone mixing ratio'
+                    }
 
                 for var_name, var_info in additional_vars.items():
                     if var_name not in new_file.variables:
@@ -809,8 +874,8 @@ def main():
 
                     logging.info(f"Finished copying {var_name}")
 
-                # Write out Betacast modified vars last
-                # These are the "skip_vars"
+                # Write out Betacast modified vars last, these are the "skip_vars"
+                # Transpose to ncells, lev (hence the .T)
                 logging.info(f"Writing new MPAS fields to target netcdf file")
                 new_file.variables['u'][0, :, :] = data_vint['uNorm'].T
                 new_file.variables['qv'][0, :, :] = data_vint['q'].T
@@ -819,6 +884,13 @@ def main():
                 new_file.variables['w'][0, :, :] = MPAS_W_DAMPING_COEF * data_vint['w'].T
                 new_file.variables['rho_base'][0, :, :] = data_vint['rho_base'].T
                 new_file.variables['theta_base'][0, :, :] = data_vint['theta_base'].T
+                if add_cloud_vars:
+                    new_file.variables['CLDLIQ'][0, :, :] = data_vint['cldliq'].T
+                    new_file.variables['CLDICE'][0, :, :] = data_vint['cldice'].T
+                    new_file.variables['ICCWAT'][0, :, :] = data_vint['iccwat'] # No transpose!
+                    new_file.variables['LCWAT'][0, :, :] = data_vint['lcwat']   # No transpose!
+                if add_chemistry:
+                    new_file.variables['O3'][0, :, :] = data_vint['o3'].T
 
             logging.info(f"Done generating MPAS initial condition file: {se_inic}, exiting...")
 
