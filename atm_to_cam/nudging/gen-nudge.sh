@@ -299,13 +299,14 @@ for f in "${DATES_ARRAY[@]}"; do
 
   # OUTFILETMP is what betacast writes, but then quickly finalize.
   # This gives us a check if the run stops due to wallclock, etc. and the file is only partially written...
+  # Steps are chained with && so OUTFILE only shows up if every step worked
   OUTFILE=${OUTDIR}/ndg.${DESCSTR}.${GRIDSTR}.L${NUMLEVS}.cam2.i.$YYYY-$MM-$DD-$SSSSS.nc
   OUTFILETMP=${OUTFILE}.TMP.nc
 
   # These commands are needed to reorder scream nudging things
   if [ "$add_scream" = true ]; then
     # SCREAM needs dims reordered and variables renamed to match convention.
-    SCREAM_CMDS="ncpdq -O -a ncol,lev ${OUTFILETMP} ${OUTFILETMP} ; ncrename -v T,T_mid -v Q,qv ${OUTFILETMP} ;"
+    SCREAM_CMDS="ncpdq -O -a ncol,lev ${OUTFILETMP} ${OUTFILETMP} && ncrename -v T,T_mid -v Q,qv ${OUTFILETMP} &&"
   else
     SCREAM_CMDS=""
   fi
@@ -313,7 +314,7 @@ for f in "${DATES_ARRAY[@]}"; do
   # Optional NCO post-processing (e.g., compression), done on TMP file before finalizing
   if [ -n "${NCO_OPT}" ]; then
     # In case the user doesn't specify "-O" let's send to ANOTHER TMP file first.
-    NCO_CMDS="rm -f ${OUTFILETMP}.ncotmp ; ${NCO_OPT} ${OUTFILETMP} ${OUTFILETMP}.ncotmp ; mv ${OUTFILETMP}.ncotmp ${OUTFILETMP} ;"
+    NCO_CMDS="rm -f ${OUTFILETMP}.ncotmp && ${NCO_OPT} ${OUTFILETMP} ${OUTFILETMP}.ncotmp && mv ${OUTFILETMP}.ncotmp ${OUTFILETMP} &&"
   else
     NCO_CMDS=""
   fi
@@ -338,7 +339,7 @@ for f in "${DATES_ARRAY[@]}"; do
           --mod_remap_file ${MODREMAPFILE} \
           --mod_in_topo ${MODINTOPO} \
           --se_inic ${OUTFILETMP} \
-          ${PY_VERBOSE} ${PY_REDIRECT} ;
+          ${PY_VERBOSE} ${PY_REDIRECT} &&
           ${SCREAM_CMDS}
           ${NCO_CMDS}
           mv ${MV_OPT} ${OUTFILETMP} ${OUTFILE} "
@@ -365,7 +366,7 @@ for f in "${DATES_ARRAY[@]}"; do
         --adjust_config \"\" \
         --model_topo_file ${BNDTOPO} \
         --se_inic ${OUTFILETMP} \
-        ${PY_VERBOSE} ${PY_REDIRECT} ;
+        ${PY_VERBOSE} ${PY_REDIRECT} &&
         ${SCREAM_CMDS}
         ${NCO_CMDS}
         mv ${MV_OPT} ${OUTFILETMP} ${OUTFILE} "
@@ -391,7 +392,7 @@ for f in "${DATES_ARRAY[@]}"; do
         --adjust_config \"\" \
         --model_topo_file ${BNDTOPO} \
         --se_inic ${OUTFILETMP} \
-        ${PY_VERBOSE} ${PY_REDIRECT} ;
+        ${PY_VERBOSE} ${PY_REDIRECT} &&
         ${SCREAM_CMDS}
         ${NCO_CMDS}
         mv ${MV_OPT} ${OUTFILETMP} ${OUTFILE} "
