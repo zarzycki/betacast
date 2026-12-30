@@ -326,7 +326,7 @@ def _p2hyo_core(p_levels, data_col, hybrid_p_col, pimin, pimax, kflag):
                 dxdp = (data_col[1] - data_col[0]) / (np.log(p_levels[1]) - pimin)
                 result[ko] = data_col[0] + (po_log - pimin) * dxdp
 
-        elif po_log > pimax:
+        elif po_log >= pimax:
             if kflag == 0:
                 continue
             elif kflag == 1:
