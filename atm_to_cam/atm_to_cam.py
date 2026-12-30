@@ -28,7 +28,7 @@ from constants import (
     NC_FLOAT_FILL, DEFAULT_FILL_VALUE, COORD_FILL_VALUE, CORRECT_OR_NOT_FILL_VALUE,
     QMINTHRESH, QMAXTHRESH, CLDMINTHRESH, O3MINTHRESH, O3MAXTHRESH, O3_MMR_TO_VMR,
     NUMCLDMAXTHRESH, NUMICEMAXTHRESH, NUMLIQMAXTHRESH,
-    CLIMOFILE_O3
+    CLIMOFILE_O3, LINOZ_VARS
 )
 
 # Set nc fill values
@@ -67,6 +67,7 @@ def main():
         "Add cloud vars": args.add_cloud_vars,
         "Add numconc vars": args.add_numconc_vars,
         "Add chemistry:": args.add_chemistry,
+        "Add Linoz": args.add_linoz,
         "Add fields from files": args.add_fields_from_files,
         "Adjust config": args.adjust_config,
         "Model topo file": args.model_topo_file,
@@ -96,6 +97,7 @@ def main():
     add_cloud_vars = args.add_cloud_vars
     add_numconc_vars = args.add_numconc_vars
     add_chemistry = args.add_chemistry
+    add_linoz = args.add_linoz
     add_fields_from_files = args.add_fields_from_files
     compress_file = args.compress_file
     se_inic = args.se_inic
@@ -152,6 +154,12 @@ def main():
         logging.warning(f"Dycore is {dycore} and add_numconc_vars is {add_numconc_vars}, but number concentrations are only supported for SCREAM. Setting to False.")
         add_numconc_vars = False
 
+    # Linoz tracers and E90 for EAMv3+ which is always "se" core
+    # In the future, this may need to be edited for SCREAM?
+    if add_linoz and dycore != "se":
+        logging.warning(f"Dycore is {dycore} and add_linoz is {add_linoz}, but Linoz tracers are only supported for SE. Setting to False.")
+        add_linoz = False
+
     # Turn off non-state vars if using regional, these come from the global background
     if (add_cloud_vars or add_numconc_vars or add_chemistry) and datasource in regional_datasources:
         logging.info(
@@ -168,6 +176,9 @@ def main():
         add_cloud_vars = False
         add_numconc_vars = False
         add_chemistry = False
+    if add_linoz and datasource in regional_datasources:
+        logging.info(f"Regional datasource {datasource}: ignoring add_linoz, these come from the parent")
+        add_linoz = False
     if add_fields_from_files and datasource in regional_datasources:
         logging.info(f"Regional datasource {datasource}: ignoring add_fields_from_files, these come from the parent")
         add_fields_from_files = ''
@@ -1186,6 +1197,17 @@ def main():
         climo_nc[varname] = nc_file.createVariable(varname, 'f4', added_dims, fill_value=NC_FLOAT_FILL, **compression_opts)
         climo_nc[varname].setncatts(climo_fields[varname]['atts'])
 
+    # Linoz tracers and E90 for EAMv3
+    # Right now after the climo fields above so if a climo file has one of these we use that instead
+    linoz_nc = {}
+    if add_linoz:
+        for varname in LINOZ_VARS:
+            if varname in nc_file.variables:
+                logging.warning(f"{varname} is already in the output file... NOT using the add_linoz formula")
+                continue
+            linoz_nc[varname] = nc_file.createVariable(varname, nc_dtype, ('time', 'lev', 'ncol'), fill_value=NC_FLOAT_FILL, **compression_opts)
+            linoz_nc[varname].units = 'kg/kg'
+
     # Add global attributes
     nc_file.title = "Betacast-generated ncdata file"
     nc_file.source_file = data_filename
@@ -1308,6 +1330,12 @@ def main():
         elif dycore == "mpas":
             field = field[::-1, :]
         climo_nc[varname][0, ...] = replace_nans_with_fill(field,fill_value=NC_FLOAT_FILL)
+
+    # Get the Linoz fields if we don't have them,
+    for varname in linoz_nc:
+        logging.info(f"Adding {varname} from add_linoz formula")
+        field = meteo.calc_linoz_field(varname, data_vint['q'], vert_template['lev'], data_vint['lat'])
+        linoz_nc[varname][0, :, :] = field
 
     logging.info(f"... done writing variables to fields")
 

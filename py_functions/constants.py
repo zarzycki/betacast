@@ -53,3 +53,6 @@ t_freeze_K = 273.15
 # Fallback internal files for initialization as needed
 CLIMOFILE_O3 = "atm_to_cam/init_data/era5_o3_monthly_clim_2000-2020_4deg.nc"
 
+# Fields added by --add_linoz (formulas are in meteo.calc_linoz_field)
+LINOZ_VARS = ['H2OLNZ', 'CH4LNZ', 'N2OLNZ', 'NOYLNZ', 'E90']
+

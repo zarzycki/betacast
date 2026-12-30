@@ -483,6 +483,7 @@ This tool takes a 3-D analysis field from supported reanalysis products (CFSR, E
 | compress\_file | Bool | If true, will attempt NetCDF "chunking" compression | false | N |
 | write\_floats | Bool | If true, write outputs as single instead of double precision | false | N |
 | add\_cloud\_vars | Bool | If true, add CLDICE and CLDLIQ to output file | true | N |
+| add\_linoz | Bool | If true, add simple Linoz v3 tracers and E90 (needed by E3SMv3) to output file, SE only | false | N |
 | add\_fields\_from\_files | String | Comma-separated list of monthly climatology files with extra fields to add to output file (see below) | "" | N |
 | adjust\_config | String | String defining how to perform hydro adjustment: if string is not empty, will do config. If "a" also try and correct TBOT in addition to PS | "" | N |
 | model\_topo\_file | String | If MPAS, an MPAS inic file, otherwise a file containing PHIS for FV or SE | "" | N |

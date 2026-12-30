@@ -162,6 +162,8 @@ def parse_args():
                         help='If set, add NUMCLD, NUMLIQ, and NUMICE to output file (default: False)')
     parser.add_argument('--add_chemistry', action='store_true', default=False,
                         help='If set, add O3 to output file (default: False)')
+    parser.add_argument('--add_linoz', action='store_true', default=False,
+                        help='If set, add simple Linoz v3 tracers (H2OLNZ, CH4LNZ, N2OLNZ, NOYLNZ) and E90 for E3SMv3 to output file, SE only (default: False)')
     parser.add_argument('--add_fields_from_files', type=str, default='',
                         help='Comma-separated list of monthly climo files (12 x nlev x nlat x nlon on pressure levels), add any fields not already in output file (default: "")')
     parser.add_argument('--adjust_config', type=str, default=' ',

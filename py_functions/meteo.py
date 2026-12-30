@@ -5,7 +5,7 @@ import numba as nb
 # import datetime
 # import argparse
 # import os
-# import sys
+import sys
 # import glob
 # import cftime
 # from scipy.ndimage import gaussian_filter
@@ -569,3 +569,63 @@ def calculate_geopotential_height_unstructured(PS, T, Q, PRES):
             Z[i, :] = hydro_bottom_to_top(PS[i], pint, T[i, :], Q[i, :], zsfc=0.0)
 
     return Z
+
+
+def calc_linoz_field(varname, q, lev, lat):
+    """
+    Simple initial conditions for the Linoz v3 tracers and E90 used by E3SMv3
+
+    H2OLNZ is just mass mixing ratio of water, ~Q
+    CH4LNZ assumes 1.8 ppm in free trop converted to MMR
+    N2OLNZ assumes 300 ppbv in free trop converted to MMR using EAM N2OLNZ adv_mass
+    NOYLNZ was "derived" from an existing input file with different values below and above 50mb
+    E90 (surface-emitted tracer that EAMv3 uses to find tropopause) derived from climo
+      ptrop = 175 + 75*tanh((abs(lat)-38deg)/9)   <--- trop in mb
+      E90   = 1.82e-7 * x/(x+0.375) + 5.0e-8*(lev/1000)^6,  where x = (lev/ptrop)^3
+    1.82e-7: 110 ppb in kg/kg = 110e-9*48/28.97 (48=mass, same as O3)
+    0.375:   = 110/80 - 1 -->  makes E90 = 80 ppb at lev = ptrop
+    ^3:      how quickly E90 drops to ~0 above ptrop
+    5.0e-8:  extra 30 ppb at the surface from "emissions"
+
+    Parameters:
+    -----------
+    varname : str
+        H2OLNZ, CH4LNZ, N2OLNZ, NOYLNZ, or E90
+    q : array (nlev, ncol)
+        Specific humidity [kg/kg]
+    lev : array (nlev)
+        Nominal pressure of model levels [mb]
+    lat : array (ncol)
+        Latitude [deg]
+
+    Returns:
+    --------
+    field : array (nlev, ncol)
+        Mass mixing ratio [kg/kg]
+    """
+
+    # If adding a new field, add it here, add its formula below, and add it to LINOZ_VARS in constants.py
+    allowable_vars = ['H2OLNZ', 'CH4LNZ', 'N2OLNZ', 'NOYLNZ', 'E90']
+    if varname not in allowable_vars:
+        logging.error(f"calc_linoz_field: no formula for {varname}, only {allowable_vars}")
+        logging.error("To add a new field, edit calc_linoz_field in meteo.py AND LINOZ_VARS in constants.py, exiting...")
+        sys.exit(1)
+
+    field = np.zeros(q.shape)
+
+    if varname == 'H2OLNZ':
+        field[:, :] = q
+    elif varname == 'CH4LNZ':
+        field[:, :] = 1.0e-6
+    elif varname == 'N2OLNZ':
+        field[:, :] = 2.9e-7
+    elif varname == 'NOYLNZ':
+        field[:, :] = 6.0e-11
+        field[lev < 50., :] = 5.0e-9
+    elif varname == 'E90':
+        ptrop = 175. + 75. * np.tanh((np.abs(lat) - 38.) / 9.)
+        for k in range(len(lev)):
+            ptrat = (lev[k] / ptrop)**3
+            field[k, :] = 1.82e-7 * ptrat / (ptrat + 0.375) + 5.0e-8 * (lev[k] / 1000.)**6
+
+    return field
