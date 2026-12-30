@@ -1177,31 +1177,87 @@ def load_CR20v3_member_data(RDADIR, data_filename, yearstr, monthstr, daystr, cy
 
 #### Internal Betacast climatology fallback
 
+def find_climo_fields(climo_files):
+    """
+    Get the fields in one or more monthly climatology files that load_internal_climo can use.
+
+    climo_files : list of file names.
+
+    If field (e.g., SO2) is in multiple files, the first one the code finds is used (so sort in priority order)
+
+    Returns a dict, where each key is a variable name and the value is a dict with the
+    file it is in ('file') and its units/long_name if it has them ('atts')
+
+    E.g., fields['SO2'] = {'file': 'the_e3sm_file.nc', 'atts': atts}
+    """
+
+    fields = {}
+    for climo_file in climo_files:
+        if not os.path.isfile(climo_file):
+            logging.error(f"Climo file {climo_file} specified but not found! exiting...")
+            sys.exit(1)
+        ds = xr.open_dataset(climo_file, decode_times=False)
+
+        # Hybrid levels are terrain following, so we can't treat them like pressure levels
+        if any(var in ds.variables for var in ['hyam', 'hybm', 'hyai', 'hybi', 'hya', 'hyb']):
+            logging.error(f"{climo_file} is on hybrid levels, but needs to be on pressure levels, exiting...")
+            logging.error(f"If you are sure {climo_file} is on pressure levels, delete these leftovers with NCO.")
+            sys.exit(1)
+
+        for varname in ds.data_vars:
+            if ds[varname].ndim < 3:
+                continue   # not a field (bounds, constants, other misc 1D arrays, etc.)
+            elif ds[varname].ndim != 4 or ds[varname].shape[0] != 12:
+                logging.warning(f"{varname} in {climo_file} is not 12 x nlev x nlat x nlon, skipping")
+            elif varname in fields:
+                logging.warning(f"{varname} in {climo_file} was already found in {fields[varname]['file']}, skipping")
+            elif ds[varname].isnull().any():
+                logging.error(f"{varname} in {climo_file} has missing values, exiting...")
+                sys.exit(1)
+            else:
+                # Stack the attributes
+                atts = {}
+                for att in ('units', 'long_name'):
+                    if att in ds[varname].attrs:
+                        atts[att] = ds[varname].attrs[att]
+                # Add the dict entry
+                fields[varname] = {'file': climo_file, 'atts': atts}
+
+        # Close this file
+        ds.close()
+
+    return fields
+
 def load_internal_climo(climo_file, varname, target_lat, target_lon, target_lev, monthstr, daystr, cyclestr):
     """
-    Fallback field from an internal Betacast monthly climatology. Interpolates...
-    linearly in time, then using int2p in the vertical, then nearest neighbor in horiz.
+    Field from a reg lat-lon monthly climatology (Betacast internal or passed in).
+    Interpolates linearly in time, then using int2p in the vertical, then bilinear in horiz.
 
-    Expected climo file format:
-      varname(time, level, latitude, longitude) with 12 mid-month times
-      time      : days since Jan 1 of a non-leap year (e.g., 15.5, 45., ...)
-      level     : pressure levels (mb/hPa)
+    Required climo file format:
+      varname(time, level, latitude, longitude) in that order, any names are OK for the dims
+      time      : 12 monthly means, Jan -> Dec, taken to be valid mid-month
+      level     : pressure levels (mb/hPa or Pa)
       latitude  : 1-D (degN)
-      longitude : 1-D (degE)
+      longitude : 1-D (degE), global
 
     Returns (target_lev, target_lat, target_lon) to match "data_vars" analysis structure
     """
 
-    # Load data following the below prescribed format.
+    # Load data following the above prescribed format.
     ds = xr.open_dataset(climo_file, decode_times=False)
+    _, levname, latname, lonname = ds[varname].dims
     climo_data = ds[varname].values
-    climo_lev = ds["level"].values * 100.    # convert hPa -> Pa
-    climo_lat = ds["latitude"].values
-    climo_lon = ds["longitude"].values
-    climo_day = ds["time"].values
+    climo_lev = ds[levname].values.astype(np.float64)
+    climo_lat = ds[latname].values
+    climo_lon = ds[lonname].values
     ds.close()
 
-    # Day of (non-leap) year for this time
+    # convert hPa -> Pa
+    if np.max(climo_lev) < 2000.:
+        logging.info(f"Converting mb/hPa to Pa in {climo_file} because lowest plev was found to be: {np.max(climo_lev)}")
+        climo_lev = climo_lev * 100.
+
+    # Day of (non-leap) year
     month = int(monthstr)
     day = int(daystr)
     hour = int(cyclestr)
@@ -1209,10 +1265,11 @@ def load_internal_climo(climo_file, varname, target_lat, target_lon, target_lev,
     if month == 2 and day == 29:
         day = 28
     days_before_month = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334]
-    # What is our day of year?
+    # What is *our* day of year for the forecast?
     thisdoy = days_before_month[month - 1] + (day - 1) + hour / 24.
 
     # Find the two mid-month times that bracket this day, wrapping Dec <-> Jan
+    climo_day = np.array([15.5, 45., 74.5, 105., 135.5, 166., 196.5, 227.5, 258., 288.5, 319., 349.5])
     nmonths = len(climo_day)
     if thisdoy < climo_day[0]:
         # E.g., Jan 2, before mid-Jan, between last year's Dec and Jan
@@ -1238,41 +1295,65 @@ def load_internal_climo(climo_file, varname, target_lat, target_lon, target_lev,
     data = (1. - wgt) * climo_data[m0] + wgt * climo_data[m1]
     logging.info(f"load_internal_climo: {varname} from {climo_file}, day {thisdoy:.2f}, months {m0 + 1} and {m1 + 1}, wgt {wgt:.3f}")
 
-    # Interpolate to the source pressure levels (log-p, extrapolate beyond climo levels)
-    data = vertremap.int2p_n(climo_lev, data, target_lev, linlog=-2, dim=0)
+    # Interpolate to the source (e.g., re/analysis) pressure levels
+    climo_min_lev = climo_lev.min()
+    climo_max_lev = climo_lev.max()
+    # np.clip returns a copy of target_lev with any "OOB" values set to the min/max *climo* lev
+    # this is done to "copy" the top/bottom levels of climo above/below if the *re/analysis* layers are outside
+    # we effectively "trick" the external *re/analysis* plevs to only see the min/max of the climo plevs
+    data = vertremap.int2p_n(climo_lev, data, np.clip(target_lev, climo_min_lev, climo_max_lev), linlog=2, dim=0)
 
-    # Nearest neighbor to the source lat/lon
-    data = nearest_neighbor_struct_to_struct(climo_lat, climo_lon, data, target_lat, target_lon)
+    # Bilinear to the re/analysis lat/lon (hold end values if climo doesn't go all the way to the poles)
+    # Lon is wrapped to the climo's range so 0->360 and -180->180 grids can be mixed
+    climo_min_lat = climo_lat.min()
+    climo_max_lat = climo_lat.max()
+    climo_min_lon = climo_lon.min()
+    climo_max_lon = climo_lon.max()
+    data = horizremap.linint2(climo_lon, climo_lat, data, True,
+                              (target_lon - climo_min_lon) % 360. + climo_min_lon,
+                              np.clip(target_lat, climo_min_lat, climo_max_lat))
+
+    # data is now on the re/analysis grid (e.g., ERA5, CFSR) and re/analysis plevs (e.g., ERA5, CFSR)
 
     return data
 
-def nearest_neighbor_struct_to_struct(lat, lon, field, lat_new, lon_new):
+
+def load_climo_on_model_grid(climo_file, varname, src_grid, wgt_filename, dycore, vert_grid, ps_horiz, z_horiz, monthstr, daystr, cyclestr):
     """
-    Nearest neighbor remap between structured (1-D lat, 1-D lon) grids.
-    field has lat, lon as its last two dims, any leading dims (e.g., lev) are kept.
-    Lon is treated as periodic, so 0->360 and -180->180 grids can be mixed.
+    Field from a monthly climatology on the model grid. Same steps as the state fields:
+    source grid -> model horiz grid -> model levels
 
-    lat, lon         : 1-D source grid coordinates (deg)
-    field            : source data, shape (..., len(lat), len(lon))
-    lat_new, lon_new : 1-D target grid coordinates (deg)
-
-    Returns field on (..., len(lat_new), len(lon_new)).
+    src_grid  : dict with lat, lon, lev of the source analysis (e.g., ERA5)
+    vert_grid : mpas_data if dycore is mpas, otherwise the hybrid level template (hya, hyb)
+    ps_horiz  : surface pressure on the model horiz grid (not used for MPAS)
+    z_horiz   : height of the source levels on the model horiz grid (only used for MPAS)
     """
 
-    # For each new lat, find index of closest source lat
-    jlat = np.zeros(len(lat_new), dtype=int)
-    for j in range(len(lat_new)):
-        jlat[j] = np.argmin(np.abs(lat - lat_new[j]))
+    # Get the climo field interpolated to match whatever the "source" mesh is in Betacast
+    field = load_internal_climo(climo_file, varname, src_grid['lat'], src_grid['lon'], src_grid['lev'], monthstr, daystr, cyclestr)
+    # Save some extremes for later clipping
+    field_min, field_max = np.min(field), np.max(field)
 
-    # For each new lon, find index of closest source lon
-    # Distance is wrapped to [-180, 180) so 0->360 and -180->180 grids can be mixed
-    ilon = np.zeros(len(lon_new), dtype=int)
-    for i in range(len(lon_new)):
-        dlon = (lon - lon_new[i] + 180.) % 360. - 180.
-        ilon[i] = np.argmin(np.abs(dlon))
+    # field is now on the re/analysis grid (e.g., ERA5, CFSR) and re/analysis plevs (e.g., ERA5, CFSR)
 
-    # Pull out the closest lats, then the closest lons (leading dims like lev are kept)
-    field_new = field[..., jlat, :]
-    field_new = field_new[..., ilon]
+    # Horizontally remap
+    field, _, _ = horizremap.remap_with_weights_wrapper(field, wgt_filename)
 
-    return field_new
+    # High-order weights (e.g., patch) can overshoot, so don't allow new extremes
+    # Note, we are assuming positivity has been enforced in the climo data file (not clipping to zero)
+    field = np.clip(field, field_min, field_max)
+
+    if dycore == 'mpas':
+        # Interpolate in height. This function takes and returns a dict of variables, ours is just called "climo"
+        mpas_in = {}
+        mpas_in['z'] = z_horiz
+        mpas_in['climo'] = field
+        mpas_out = vertremap.interpolate_mpas_columns_wrapper(vert_grid, mpas_in, vert_remap_keys=['climo'])
+        field = mpas_out['climo']
+    else:
+        # Interpolate in pressure
+        field = vertremap.pressure_to_hybrid(src_grid['lev'], field, ps_horiz, vert_grid['hya'], vert_grid['hyb'], name=varname)
+
+    # Field now matches the Betacast target and can be written to file
+
+    return field

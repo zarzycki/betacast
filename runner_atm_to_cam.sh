@@ -138,6 +138,8 @@ fi
 
 if [ "${modelSystem}" -eq 1 ]; then
   ADDCHEM_STR="--add_chemistry"
+  # Aerosols and precursor gases from a Betacast "climo" file
+  ADDFIELDS_STR="--add_fields_from_files init_data/eamv3_aerosol_monthly_clim_ne30_15deg_plev_2000-2014.nc"
 fi
 
 ############################### ATM PYTHON ###############################
@@ -244,7 +246,7 @@ echo "Doing atm_to_cam"
   --mod_remap_file "${m2m_remap_file-}" \
   --mod_in_topo "${m2m_topo_in-}" \
   --se_inic "${sePreFilterIC}" \
-  ${ADDCHEM_STR:+$ADDCHEM_STR} ${AUGMENT_STR:+$AUGMENT_STR} ${VORTEX_STR:+$VORTEX_STR} \
+  ${ADDCHEM_STR:+$ADDCHEM_STR} ${ADDFIELDS_STR:+$ADDFIELDS_STR} ${AUGMENT_STR:+$AUGMENT_STR} ${VORTEX_STR:+$VORTEX_STR} \
   ${ATM_TO_CAM_EXTRA_ARGS}
 )
 
@@ -456,7 +458,7 @@ if [ "${modelSystem}" -eq 1 ]; then
   # CH4LNZ assumes 1.8 ppm in free trop converted to MMR
   # N2OLNZ assumes 300 ppbv in free trop converted to MMR using EAM N2OLNZ adv_mass
   # NOYLNZ was "derived" from an existing input file with different values below and above 50mb
-  # E90 (surface-emitted tracer that EAMv3 uses to find tropopause) derived from climo 
+  # E90 (surface-emitted tracer that EAMv3 uses to find tropopause) derived from climo
   #   ptrop = 175 + 75*tanh((abs(lat)-38deg)/9)   <--- trop in mb
   #   E90   = 1.82e-7 * x/(x+0.375) + 5.0e-8*(lev/1000)^6,  where x = (lev/ptrop)^3
   # 1.82e-7: 110 ppb in kg/kg = 110e-9*48/28.97 (48=mass, same as O3)

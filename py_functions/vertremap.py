@@ -732,14 +732,14 @@ def interp_hybrid_to_pressure(data: np.ndarray,
     return output
 
 
-def interpolate_mpas_columns_wrapper(mpas_data, data_horiz):
+def interpolate_mpas_columns_wrapper(mpas_data, data_horiz, vert_remap_keys=None):
     """
     Wrapper to interpolate all columns for specified variables
 
     Args:
         mpas_data: dictionary containing MPAS grid info
         data_horiz: dictionary containing horizontal data arrays
-        vert_remap_keys: list of variable keys to interpolate
+        vert_remap_keys: list of variable keys to interpolate (default: all state variables)
 
     Returns:
         Updated data_horiz dictionary with interpolated variables
@@ -750,7 +750,10 @@ def interpolate_mpas_columns_wrapper(mpas_data, data_horiz):
         raise KeyError("MPAS interp: required 'z' coordinate not found in data_horiz (source data).")
 
     # allowable interpolatable keys
-    vert_remap_keys = ['t', 'theta', 'rho', 'w', 'q', 'u', 'v', 'cldice', 'cldliq', 'o3', 'numice', 'numliq', 'numcld']
+    # if None, we need to control the defaults
+    # Only pass in vert_remap_keys for aux fields, etc., otherwise leave None
+    if vert_remap_keys is None:
+        vert_remap_keys = ['t', 'theta', 'rho', 'w', 'q', 'u', 'v', 'cldice', 'cldliq', 'o3', 'numice', 'numliq', 'numcld']
 
     # Define variable-specific interpolation configuration
     var_config = {
@@ -828,6 +831,10 @@ def interpolate_mpas_columns_wrapper(mpas_data, data_horiz):
         'v': {
             'extrap_low': 'linear',
             'extrap_high': 'persist'  # Don't extrapolate aloft to prevent high wind speeds
+        },
+        'climo': {   # any field from a climo file
+            'extrap_low': 'persist',
+            'extrap_high': 'persist'
         }
     }
 

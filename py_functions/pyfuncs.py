@@ -162,6 +162,8 @@ def parse_args():
                         help='If set, add NUMCLD, NUMLIQ, and NUMICE to output file (default: False)')
     parser.add_argument('--add_chemistry', action='store_true', default=False,
                         help='If set, add O3 to output file (default: False)')
+    parser.add_argument('--add_fields_from_files', type=str, default='',
+                        help='Comma-separated list of monthly climo files (12 x nlev x nlat x nlon on pressure levels), add any fields not already in output file (default: "")')
     parser.add_argument('--adjust_config', type=str, default=' ',
                         help='String defining how to perform hydro adjustment (default: "")')
     parser.add_argument('--model_topo_file', type=str, default='',

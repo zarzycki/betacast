@@ -67,6 +67,7 @@ def main():
         "Add cloud vars": args.add_cloud_vars,
         "Add numconc vars": args.add_numconc_vars,
         "Add chemistry:": args.add_chemistry,
+        "Add fields from files": args.add_fields_from_files,
         "Adjust config": args.adjust_config,
         "Model topo file": args.model_topo_file,
         "MOD in topo": args.mod_in_topo,
@@ -95,6 +96,7 @@ def main():
     add_cloud_vars = args.add_cloud_vars
     add_numconc_vars = args.add_numconc_vars
     add_chemistry = args.add_chemistry
+    add_fields_from_files = args.add_fields_from_files
     compress_file = args.compress_file
     se_inic = args.se_inic
     mpas_as_cam = args.mpas_as_cam
@@ -166,6 +168,17 @@ def main():
         add_cloud_vars = False
         add_numconc_vars = False
         add_chemistry = False
+    if add_fields_from_files and datasource in regional_datasources:
+        logging.info(f"Regional datasource {datasource}: ignoring add_fields_from_files, these come from the parent")
+        add_fields_from_files = ''
+
+    # Find any extra fields to add from climo files.
+    # These are a last resort, so they are only added at the very end if they aren't already in the output file
+    # We are looking now so we can stop here if there is a problem with a file.
+    climo_fields = {}
+    if add_fields_from_files:
+        climo_fields = loaddata.find_climo_fields(add_fields_from_files.split(','))
+        logging.info(f"Found {len(climo_fields)} fields in {add_fields_from_files}: {list(climo_fields)}")
 
     # Toggle whether the output streams will be floats or doubles
     write_type = "float" if write_floats else "double"
@@ -479,6 +492,12 @@ def main():
     # Horizontal remap
     # ====================================================================================
 
+    # Hold onto the source grid in case we need it for later
+    src_grid = {}
+    src_grid['lat'] = data_vars['lat']
+    src_grid['lon'] = data_vars['lon']
+    src_grid['lev'] = data_vars['lev']
+
     data_horiz = horizremap.remap_all(data_vars, wgt_filename, dycore=dycore)
     del data_vars
 
@@ -530,6 +549,15 @@ def main():
     # ====================================================================================
     # vertical interpolation
     # ====================================================================================
+
+    # Hold onto ps and z on the model horiz grid
+    # NOTE: ps needs to be a full-on copy since it may be converted to dry in place later on
+    # Maybe we should consider making data_vint['psdry'] a thing...
+    ps_horiz = np.copy(data_horiz['ps'])
+    # z is only needed for MPAS -- z_horiz is the height from the re/analysis on the target mesh.
+    z_horiz = None
+    if dycore == "mpas":
+        z_horiz = data_horiz['z']
 
     # Do vertical interpolation here for pressure, sigma, and hybrid targets
     if dycore == 'fv' or dycore == 'se' or dycore == 'scream':
@@ -819,6 +847,20 @@ def main():
                         'units': 'kg kg^{-1}',
                         'long_name': 'Ozone mixing ratio'
                     }
+                # Fields from climo files "stacked" into the additional_vars dict + climo_vars_to_write list
+                # Only add them if they are not in the MPAS default "source" file or what we've done above
+                climo_vars_to_write = []
+                for varname in climo_fields:
+                    if varname in src_file.variables or varname in additional_vars:
+                        logging.warning(f"{varname} is already in the output file... NOT using {climo_fields[varname]['file']}")
+                        continue
+                    additional_vars[varname] = {
+                        'type': tracer_type,
+                        'dimensions': ('Time', 'nCells', 'nVertLevels'),
+                        'units': climo_fields[varname]['atts'].get('units', ''),
+                        'long_name': climo_fields[varname]['atts'].get('long_name', varname)
+                    }
+                    climo_vars_to_write.append(varname)
 
                 for var_name, var_info in additional_vars.items():
                     if var_name not in new_file.variables:
@@ -884,6 +926,7 @@ def main():
                 new_file.variables['w'][0, :, :] = MPAS_W_DAMPING_COEF * data_vint['w'].T
                 new_file.variables['rho_base'][0, :, :] = data_vint['rho_base'].T
                 new_file.variables['theta_base'][0, :, :] = data_vint['theta_base'].T
+                # Special cases (i.e., not added to all files)
                 if add_cloud_vars:
                     new_file.variables['CLDLIQ'][0, :, :] = data_vint['cldliq'].T
                     new_file.variables['CLDICE'][0, :, :] = data_vint['cldice'].T
@@ -891,6 +934,10 @@ def main():
                     new_file.variables['LCWAT'][0, :, :] = data_vint['lcwat']   # No transpose!
                 if add_chemistry:
                     new_file.variables['O3'][0, :, :] = data_vint['o3'].T
+                for varname in climo_vars_to_write:
+                    logging.info(f"Adding {varname} from {climo_fields[varname]['file']}")
+                    field = loaddata.load_climo_on_model_grid(climo_fields[varname]['file'], varname, src_grid, wgt_filename, dycore, mpas_data, ps_horiz, z_horiz, monthstr, daystr, cyclestr)
+                    new_file.variables[varname][0, :, :] = field.T
 
             logging.info(f"Done generating MPAS initial condition file: {se_inic}, exiting...")
 
@@ -1122,6 +1169,23 @@ def main():
     p0_nc.setncattr('long_name', 'reference pressure')
     p0_nc.setncattr('units', 'Pa')
 
+    # Fields from climo files are only added if we don't have them, so this should be last
+    # Climo has so much "fuzz" we'll just use floats (f4) even if other things are double.
+    # If this is a problem with your model, change the 'f4' below
+    climo_nc = {}
+    for varname in climo_fields:
+        if varname in nc_file.variables:
+            logging.warning(f"{varname} is already in the output file... NOT using {climo_fields[varname]['file']}")
+            continue
+        if dycore == "scream":
+            added_dims = ('time', 'ncol', 'lev')
+        elif dycore == "fv":
+            added_dims = ('time', 'lev', 'lat', 'lon')
+        else:
+            added_dims = ('time', 'lev', 'ncol')
+        climo_nc[varname] = nc_file.createVariable(varname, 'f4', added_dims, fill_value=NC_FLOAT_FILL, **compression_opts)
+        climo_nc[varname].setncatts(climo_fields[varname]['atts'])
+
     # Add global attributes
     nc_file.title = "Betacast-generated ncdata file"
     nc_file.source_file = data_filename
@@ -1226,6 +1290,24 @@ def main():
             correct_or_not_nc[0, :] = replace_nans_with_fill(data_vint['correct_or_not'],fill_value=NC_FLOAT_FILL)
         if add_pmid:
             pmid_nc[0, :, :] = replace_nans_with_fill(data_vint['pmid'][::-1, :],fill_value=NC_FLOAT_FILL)
+
+    # For climo vars, we actually interpolate here instead of in the "prognostic" block.
+    # This is because there may be a lot of vars so carrying them around in memory all script could be a problem.
+    # Also these fields are designed to provide plausible initial states instead of garbage and anecdotally do not
+    # change the weather outcomes materially.
+    if dycore == "mpas":
+        vert_grid = mpas_data
+    else:
+        vert_grid = vert_template
+    for varname in climo_nc:
+        logging.info(f"Adding {varname} from {climo_fields[varname]['file']}")
+        # Load a field, interpolate horizontally + vertically to target mesh
+        field = loaddata.load_climo_on_model_grid(climo_fields[varname]['file'], varname, src_grid, wgt_filename, dycore, vert_grid, ps_horiz, z_horiz, monthstr, daystr, cyclestr)
+        if dycore == "scream":
+            field = field.T
+        elif dycore == "mpas":
+            field = field[::-1, :]
+        climo_nc[varname][0, ...] = replace_nans_with_fill(field,fill_value=NC_FLOAT_FILL)
 
     logging.info(f"... done writing variables to fields")
 
